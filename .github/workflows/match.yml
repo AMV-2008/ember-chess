@@ -1,0 +1,139 @@
+name: Match test
+
+# Plays two versions of Ember against each other on several runners and reports the
+# Elo difference. Only runs when started by hand from the Actions tab.
+on:
+  workflow_dispatch:
+    inputs:
+      new_ref:
+        description: "New version (branch, tag or commit)"
+        required: true
+        default: main
+      old_ref:
+        description: "Old version to compare against (branch, tag or commit)"
+        required: true
+        default: main
+      limit:
+        description: "Time control like 8+0.08, or nodes=50000"
+        required: true
+        default: "8+0.08"
+      games:
+        description: "Games per runner (even number)"
+        required: true
+        default: "200"
+      runners:
+        description: "Runners at once (1-10)"
+        required: true
+        default: "4"
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        run: |
+          n="${{ inputs.runners }}"
+          [ "$n" -lt 1 ] && n=1
+          [ "$n" -gt 10 ] && n=10
+          echo "matrix=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.new_ref }}
+          path: new
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.old_ref }}
+          path: old
+      - uses: actions/checkout@v4
+        with:
+          repository: Disservin/fastchess
+          path: fastchess-src
+      - name: Build engines and fastchess
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+        run: |
+          mkdir bin
+          (cd new && cargo build --release --quiet) && cp new/target/release/ember bin/new
+          (cd old && cargo build --release --quiet) && cp old/target/release/ember bin/old
+          make -C fastchess-src -j"$(nproc)" build=release > /dev/null && cp fastchess-src/fastchess bin/
+          cp new/books/8moves_v3.pgn.gz bin/
+          echo "new: $(bin/new bench 12 | tail -1)"
+          echo "old: $(bin/old bench 12 | tail -1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin
+          path: bin
+          retention-days: 1
+
+  play:
+    needs: [setup, build]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin
+          path: bin
+      - name: Play
+        run: |
+          chmod +x bin/new bin/old bin/fastchess
+          gunzip -c bin/8moves_v3.pgn.gz > book.pgn
+          L="${{ inputs.limit }}"
+          if [[ "$L" == nodes=* ]]; then LIM="tc=inf $L"; else LIM="tc=$L"; fi
+          G="${{ inputs.games }}"
+          bin/fastchess -engine cmd=bin/new name=new -engine cmd=bin/old name=old \
+            -each $LIM proto=uci option.Hash=16 \
+            -openings file=book.pgn format=pgn order=random \
+            -srand "${{ github.run_id }}${{ matrix.runner }}" \
+            -rounds $((G / 2)) -games 2 -repeat -concurrency "$(nproc)" -recover \
+            -ratinginterval 1000000 > log.txt 2>&1 || true
+          grep -E "^Games:" log.txt | tail -1 | tee result.txt
+          tail -4 log.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.runner }}
+          path: result.txt
+          retention-days: 7
+
+  summary:
+    needs: play
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: results
+      - name: Combine results
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, math, re
+          w = l = d = 0
+          for p in glob.glob('results/*/result.txt'):
+              t = open(p).read()
+              m = re.search(r'Wins: (\d+), Losses: (\d+), Draws: (\d+)', t)
+              if m:
+                  w += int(m[1]); l += int(m[2]); d += int(m[3])
+          n = w + l + d
+          if n == 0:
+              print('No finished games.')
+              raise SystemExit
+          s = (w + d / 2) / n
+          var = (w * (1 - s) ** 2 + l * s ** 2 + d * (0.5 - s) ** 2) / n
+          se = math.sqrt(var / n)
+          def elo(x):
+              x = min(max(x, 1e-6), 1 - 1e-6)
+              return -400 * math.log10(1 / x - 1)
+          lo, hi = elo(s - 1.96 * se), elo(s + 1.96 * se)
+          print(f'### new vs old: {elo(s):+.1f} Elo  (95%: {lo:+.1f} .. {hi:+.1f})')
+          print(f'{n} games: +{w} ={d} -{l}, score {100 * s:.1f}%')
+          PY

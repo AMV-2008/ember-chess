@@ -1,0 +1,72 @@
+name: Generate data
+
+# Self-play training data on several runners. Each runner saves its data as an artifact
+# (compressed .txt.gz files, kept 5 days). Only runs when started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: "Runners at once (1-10)"
+        required: true
+        default: "5"
+      hours:
+        description: "Hours per runner (max 5.75)"
+        required: true
+        default: "5.5"
+      nodes:
+        description: "Nodes per move"
+        required: true
+        default: "5000"
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        run: |
+          n="${{ inputs.runners }}"
+          [ "$n" -lt 1 ] && n=1
+          [ "$n" -gt 10 ] && n=10
+          echo "matrix=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
+
+  generate:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+        run: cargo build --release --quiet && target/release/ember bench 12 | tail -1
+      - name: Generate
+        run: |
+          gunzip -c books/openings.txt.gz > openings.txt
+          secs=$(python3 -c "print(int(min(float('${{ inputs.hours }}'), 5.75) * 3600))")
+          prefix="gh-${{ github.run_id }}-${{ matrix.runner }}"
+          timeout -s INT "$secs" target/release/ember datagen "$prefix" 100000000 "$(nproc)" \
+            "${{ inputs.nodes }}" openings.txt 2> datagen-log.txt || true
+          python3 - "$prefix" <<'PY'
+          import glob, gzip, sys
+          total = 0
+          for p in sorted(glob.glob(sys.argv[1] + '-*.txt')):
+              data = open(p, 'rb').read()
+              if data and not data.endswith(b'\n'):
+                  data = data[:data.rfind(b'\n') + 1]
+              total += data.count(b'\n')
+              with gzip.open(p + '.gz', 'wb', compresslevel=6) as g:
+                  g.write(data)
+          print(f'{total:,} positions')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: data-${{ matrix.runner }}
+          path: gh-*.txt.gz
+          retention-days: 5
+          compression-level: 0
