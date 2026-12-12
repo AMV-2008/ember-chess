@@ -1,6 +1,8 @@
 //! CPU trainer for the neural network evaluation.
 //!
-//! usage: ember train <out.nnue> <epochs> <lambda> <data files...>
+//! usage: ember train <out.nnue> <epochs> <lambda> <data files...> [--val <files...>]
+//! With --val, those whole files are the validation set (e.g. a different generation batch), so
+//! positions from one game can't end up on both sides. Without it, 1% of positions at random.
 //! Data lines are "fen;score;result" (score = Ember's search score from White's side, in
 //! centipawns) or "fen;result". The training target blends the game result and the score:
 //! target = lambda * result + (1 - lambda) * sigmoid(score / EVAL_SCALE). Lines without a
@@ -17,16 +19,33 @@ const EVAL_SCALE: f32 = 145.0;
 const BATCH: usize = 16384;
 const CLIP: f32 = 1.98;
 
+/// One training position, packed into 32 bytes: occupied squares plus a 4-bit piece code
+/// (color * 6 + type) for each occupied square in ascending square order.
 struct Sample {
-    start: u32,
-    count: u8,
+    occ: u64,
+    pcs: [u8; 16],
     stm: u8,
     target: f32,
 }
 
+impl Sample {
+    /// Calls f(square, piece code) for every piece, in ascending square order.
+    #[inline]
+    fn for_each_piece(&self, mut f: impl FnMut(usize, usize)) {
+        let mut occ = self.occ;
+        let mut k = 0usize;
+        while occ != 0 {
+            let sq = occ.trailing_zeros() as usize;
+            occ &= occ - 1;
+            let p = ((self.pcs[k >> 1] >> ((k & 1) * 4)) & 15) as usize;
+            f(sq, p);
+            k += 1;
+        }
+    }
+}
+
 struct Dataset {
     samples: Vec<Sample>,
-    pieces: Vec<u16>, // square | piece << 6
 }
 
 fn sigmoid(x: f32) -> f32 {
@@ -47,8 +66,8 @@ fn parse_into(line: &str, lambda: f32, d: &mut Dataset) -> bool {
     }
     let mut parts = fen.split_whitespace();
     let (Some(board), Some(side)) = (parts.next(), parts.next()) else { return false };
-    let start = d.pieces.len();
-    let (mut rank, mut file) = (7i32, 0i32);
+    let mut code_at = [255u8; 64];
+    let (mut rank, mut file, mut count) = (7i32, 0i32, 0usize);
     for ch in board.chars() {
         match ch {
             '/' => {
@@ -64,20 +83,24 @@ fn parse_into(line: &str, lambda: f32, d: &mut Dataset) -> bool {
                     'r' => ROOK,
                     'q' => QUEEN,
                     'k' => KING,
-                    _ => {
-                        d.pieces.truncate(start);
-                        return false;
-                    }
+                    _ => return false,
                 };
                 let color = if ch.is_ascii_uppercase() { WHITE } else { BLACK };
-                if !(0..8).contains(&rank) || !(0..8).contains(&file) || d.pieces.len() - start >= 32 {
-                    d.pieces.truncate(start);
+                if !(0..8).contains(&rank) || !(0..8).contains(&file) || count >= 32 {
                     return false;
                 }
-                let sq = (rank * 8 + file) as u16;
-                d.pieces.push(sq | ((color * 6 + pt) as u16) << 6);
+                code_at[(rank * 8 + file) as usize] = (color * 6 + pt) as u8;
+                count += 1;
                 file += 1;
             }
+        }
+    }
+    let (mut occ, mut pcs, mut k) = (0u64, [0u8; 16], 0usize);
+    for sq in 0..64 {
+        if code_at[sq] != 255 {
+            occ |= 1u64 << sq;
+            pcs[k >> 1] |= code_at[sq] << ((k & 1) * 4);
+            k += 1;
         }
     }
     let stm = if side == "b" { BLACK } else { WHITE };
@@ -86,7 +109,7 @@ fn parse_into(line: &str, lambda: f32, d: &mut Dataset) -> bool {
         None => result,
     };
     let target = if stm == WHITE { white_target } else { 1.0 - white_target };
-    d.samples.push(Sample { start: start as u32, count: (d.pieces.len() - start) as u8, stm: stm as u8, target });
+    d.samples.push(Sample { occ, pcs, stm: stm as u8, target });
     true
 }
 
@@ -131,13 +154,12 @@ fn run_samples(m: &Model, d: &Dataset, idxs: &[u32], mut grad: Option<&mut Model
     for &i in idxs {
         let s = &d.samples[i as usize];
         let stm = s.stm as usize;
-        let n = s.count as usize;
-        for k in 0..n {
-            let code = d.pieces[s.start as usize + k];
-            let (sq, p) = ((code & 63) as usize, (code >> 6) as usize);
-            feats[0][k] = feature(stm, p / 6, p % 6, sq);
-            feats[1][k] = feature(1 - stm, p / 6, p % 6, sq);
-        }
+        let mut n = 0usize;
+        s.for_each_piece(|sq, p| {
+            feats[0][n] = feature(stm, p / 6, p % 6, sq);
+            feats[1][n] = feature(1 - stm, p / 6, p % 6, sq);
+            n += 1;
+        });
         let mut out = m.b2;
         for side in 0..2 {
             let a = &mut acc[side];
@@ -212,11 +234,20 @@ fn adam_update(p: &mut [f32], g: &[f32], m: &mut [f32], v: &mut [f32], lr: f32, 
     }
 }
 
-pub fn train(out_path: &str, epochs: usize, lambda: f32, files: &[String]) {
+pub fn train(out_path: &str, epochs: usize, lambda: f32, all_files: &[String]) {
     let t0 = std::time::Instant::now();
-    let mut d = Dataset { samples: Vec::new(), pieces: Vec::new() };
+    let split = all_files.iter().position(|f| f == "--val");
+    let (files, val_files) = match split {
+        Some(i) => (&all_files[..i], &all_files[i + 1..]),
+        None => (all_files, &all_files[..0]),
+    };
+    let mut d = Dataset { samples: Vec::new() };
     let mut bad = 0u64;
-    for path in files {
+    let mut n_train = 0usize;
+    for (i, path) in files.iter().chain(val_files.iter()).enumerate() {
+        if i == files.len() {
+            n_train = d.samples.len();
+        }
         let f = BufReader::with_capacity(1 << 20, std::fs::File::open(path).expect("open data"));
         for line in f.lines().map_while(Result::ok) {
             if !parse_into(&line, lambda, &mut d) {
@@ -225,18 +256,29 @@ pub fn train(out_path: &str, epochs: usize, lambda: f32, files: &[String]) {
         }
         eprintln!("read {path}: {} positions so far", d.samples.len());
     }
+    if val_files.is_empty() {
+        n_train = d.samples.len();
+    }
     eprintln!("{} positions ({bad} skipped) in {:.0}s", d.samples.len(), t0.elapsed().as_secs_f64());
 
     let mut rng = Rng::new(0xE3B0_C442_98FC_1C14);
-    let mut order: Vec<u32> = (0..d.samples.len() as u32).collect();
-    for i in (1..order.len()).rev() {
-        let j = (rng.next() % (i as u64 + 1)) as usize;
-        order.swap(i, j);
-    }
-    let n_val = (order.len() / 100).clamp(1000.min(order.len()), 200_000);
-    let (val, train_idx) = order.split_at(n_val);
-    let mut train_idx = train_idx.to_vec();
-    let val = val.to_vec();
+    let (mut train_idx, val): (Vec<u32>, Vec<u32>) = if val_files.is_empty() {
+        let mut order: Vec<u32> = (0..d.samples.len() as u32).collect();
+        for i in (1..order.len()).rev() {
+            let j = (rng.next() % (i as u64 + 1)) as usize;
+            order.swap(i, j);
+        }
+        let n_val = (order.len() / 100).clamp(1000.min(order.len()), 200_000);
+        let (val, train_idx) = order.split_at(n_val);
+        (train_idx.to_vec(), val.to_vec())
+    } else {
+        // Held-out files: at most 200k of their positions, spread evenly.
+        let n_val_all = d.samples.len() - n_train;
+        let step = n_val_all.div_ceil(200_000).max(1);
+        let val = (n_train..d.samples.len()).step_by(step).map(|i| i as u32).collect();
+        eprintln!("validation: {} positions from {} held-out file(s)", n_val_all.div_ceil(step), val_files.len());
+        ((0..n_train as u32).collect(), val)
+    };
 
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let mut m = Model::random(&mut rng);
@@ -320,9 +362,9 @@ fn check_quantization(m: &Model, d: &Dataset, idxs: &[u32]) {
         let stm = s.stm as usize;
         let mut accf = [m.b1.clone(), m.b1.clone()];
         let mut accq = [q.feature_bias.iter().map(|&x| x as i32).collect::<Vec<i32>>(), q.feature_bias.iter().map(|&x| x as i32).collect::<Vec<i32>>()];
-        for k in 0..s.count as usize {
-            let code = d.pieces[s.start as usize + k];
-            let (sq, p) = ((code & 63) as usize, (code >> 6) as usize);
+        let mut pieces: Vec<(usize, usize)> = Vec::with_capacity(32);
+        s.for_each_piece(|sq, p| pieces.push((sq, p)));
+        for &(sq, p) in &pieces {
             for side in 0..2 {
                 let persp = if side == 0 { stm } else { 1 - stm };
                 let f = feature(persp, p / 6, p % 6, sq);
@@ -349,4 +391,40 @@ fn check_quantization(m: &Model, d: &Dataset, idxs: &[u32]) {
         sum_diff += diff;
     }
     eprintln!("quantization check: mean |float - int| = {:.2} cp, max {:.2} cp", sum_diff / idxs.len() as f32, max_diff);
+}
+
+/// Imports a network trained elsewhere (bullet's raw.bin: little-endian f32 feature weights
+/// [768 x HIDDEN, one row of HIDDEN per input], feature bias [HIDDEN], output weights
+/// [2 x HIDDEN, side-to-move half first], output bias [1]) and writes an Ember .nnue file.
+pub fn import_raw(raw_path: &str, out_path: &str) {
+    let data = std::fs::read(raw_path).expect("read raw network");
+    let floats: Vec<f32> = data.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let expected = INPUTS * HIDDEN + HIDDEN + 2 * HIDDEN + 1;
+    assert!(
+        floats.len() == expected,
+        "raw network has {} floats, expected {expected} for hidden size {HIDDEN}",
+        floats.len()
+    );
+    let (w1, rest) = floats.split_at(INPUTS * HIDDEN);
+    let (b1, rest) = rest.split_at(HIDDEN);
+    let (w2, rest) = rest.split_at(2 * HIDDEN);
+    let m = Model { w1: w1.to_vec(), b1: b1.to_vec(), w2: w2.to_vec(), b2: rest[0] };
+    let max = |v: &[f32]| v.iter().fold(0f32, |a, &x| a.max(x.abs()));
+    eprintln!(
+        "imported: max |w1| {:.3}, |b1| {:.3}, |w2| {:.3}, b2 {:.4}",
+        max(&m.w1), max(&m.b1), max(&m.w2), m.b2
+    );
+    std::fs::write(out_path, m.quantize().to_bytes()).expect("write network");
+}
+
+/// The reverse of import_raw for an Ember .nnue (dequantised floats), used to test the importer.
+pub fn export_raw(nnue_path: &str, raw_path: &str) {
+    let n = Network::from_bytes(&std::fs::read(nnue_path).expect("read network")).expect("parse network");
+    let mut out = Vec::new();
+    let mut put = |x: f32| out.extend_from_slice(&x.to_le_bytes());
+    n.feature_weights.iter().for_each(|&w| put(w as f32 / QA as f32));
+    n.feature_bias.iter().for_each(|&b| put(b as f32 / QA as f32));
+    n.output_weights.iter().for_each(|&w| put(w as f32 / QB as f32));
+    put(n.output_bias as f32 / (QA * QB) as f32);
+    std::fs::write(raw_path, out).expect("write raw");
 }

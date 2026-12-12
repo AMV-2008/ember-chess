@@ -1,6 +1,7 @@
 mod attacks;
 mod board;
 mod datagen;
+mod datastats;
 mod eval;
 mod nnue;
 mod perft;
@@ -82,6 +83,9 @@ fn main() {
             datagen::run(&args[2], games, threads, nodes, args.get(6).map(|s| s.as_str()));
         }
         Some("openings") => tune::openings(&args[2], &args[3]),
+        Some("datastats") => datastats::run(&args[2..]),
+        Some("importnet") => train::import_raw(&args[2], &args[3]),
+        Some("exportraw") => train::export_raw(&args[2], &args[3]),
         Some("train") => {
             // ember train <out.nnue> <epochs> <lambda> <data files...>
             let epochs = args[3].parse().expect("epochs");
