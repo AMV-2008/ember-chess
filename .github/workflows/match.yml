@@ -25,6 +25,14 @@ on:
         description: "Runners at once (1-10)"
         required: true
         default: "4"
+      new_net:
+        description: "Optional network URL for the new side (else its built-in net)"
+        required: false
+        default: ""
+      old_net:
+        description: "Optional network URL for the old side (else its built-in net)"
+        required: false
+        default: ""
 
 jobs:
   setup:
@@ -63,6 +71,11 @@ jobs:
           (cd old && cargo build --release --quiet) && cp old/target/release/ember bin/old
           make -C fastchess-src -j"$(nproc)" build=release > /dev/null && cp fastchess-src/fastchess bin/
           cp new/books/8moves_v3.pgn.gz bin/
+          if [ -n "${{ inputs.new_net }}" ]; then curl -sSfL -o bin/new.nnue "${{ inputs.new_net }}"; fi
+          if [ -n "${{ inputs.old_net }}" ]; then curl -sSfL -o bin/old.nnue "${{ inputs.old_net }}"; fi
+          ls -l bin
+          if [ -f bin/new.nnue ]; then sha256sum bin/new.nnue; fi
+          if [ -f bin/old.nnue ]; then sha256sum bin/old.nnue; fi
           echo "new: $(bin/new bench 12 | tail -1)"
           echo "old: $(bin/old bench 12 | tail -1)"
       - uses: actions/upload-artifact@v4
@@ -90,7 +103,10 @@ jobs:
           L="${{ inputs.limit }}"
           if [[ "$L" == nodes=* ]]; then LIM="tc=inf $L"; else LIM="tc=$L"; fi
           G="${{ inputs.games }}"
-          bin/fastchess -engine cmd=bin/new name=new -engine cmd=bin/old name=old \
+          NEWOPT=""; OLDOPT=""
+          if [ -f bin/new.nnue ]; then NEWOPT="option.EvalFile=$PWD/bin/new.nnue"; fi
+          if [ -f bin/old.nnue ]; then OLDOPT="option.EvalFile=$PWD/bin/old.nnue"; fi
+          bin/fastchess -engine cmd=bin/new name=new $NEWOPT -engine cmd=bin/old name=old $OLDOPT \
             -each $LIM proto=uci option.Hash=16 \
             -openings file=book.pgn format=pgn order=random \
             -srand "${{ github.run_id }}${{ matrix.runner }}" \
