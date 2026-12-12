@@ -1,0 +1,40 @@
+name: Publish data
+
+# Copies the artifacts of a finished "Generate data" run into a public pre-release, so any
+# machine (Lightning, Kaggle, a laptop) can download them over plain HTTPS. Artifact downloads
+# need a GitHub login and expire after 5 days; release files don't. Only runs when started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run ID of a finished 'Generate data' run"
+        required: true
+      tag:
+        description: "Release tag to create, e.g. data-gh-1212"
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: data
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd data
+          ls -l
+          du -ch *.txt.gz | tail -1
+          sha256sum *.txt.gz > SHA256SUMS
+          gh release create "${{ inputs.tag }}" ./* --repo "${{ github.repository }}" --prerelease \
+            --title "Training data: Generate data run ${{ inputs.run_id }}" \
+            --notes "Ember self-play positions (fen;score;result lines, gzip) from Generate data run ${{ inputs.run_id }}. The generator version is that run's commit."
