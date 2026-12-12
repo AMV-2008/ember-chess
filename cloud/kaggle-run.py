@@ -1,8 +1,10 @@
-# Ember training-data generator for a Kaggle CPU notebook.
-# The notebook needs just one line (with this dataset added as input):
-#   import glob; exec(open(glob.glob('/kaggle/input/**/run.py', recursive=True)[0]).read())
-# Ember (v0.5 network) plays fast games against itself for HOURS hours, then the data is
-# compressed into /kaggle/working, which Kaggle keeps as the notebook's output.
+# Ember training-data generator for a Kaggle CPU notebook (Internet on, no accelerator).
+# Notebook cell (builds the latest Ember from GitHub, so new versions need no changes):
+#   FROM_GITHUB = True
+#   import urllib.request; exec(urllib.request.urlopen("https://raw.githubusercontent.com/AMV-2008/ember-chess/main/cloud/kaggle-run.py").read())
+# (Older way: attach the "Ember datagen" dataset with a prebuilt binary and run its run.py.)
+# Ember plays fast games against itself for HOURS hours, then the data is compressed into
+# /kaggle/working, which Kaggle keeps as the notebook's output.
 import os, sys, glob, gzip, shutil, signal, subprocess, tarfile, time
 
 HOURS = float(globals().get('HOURS', os.environ.get('EMBER_HOURS', 11.25)))  # Kaggle stops runs at 12 h
@@ -10,13 +12,31 @@ INPUT = os.environ.get('EMBER_INPUT', '/kaggle/input')
 WORK = os.environ.get('EMBER_WORK', '/kaggle/working')
 TMP = os.environ.get('EMBER_TMP', '/tmp/ember')
 NODES = 5000
+FROM_GITHUB = bool(globals().get('FROM_GITHUB', os.environ.get('EMBER_FROM_GITHUB', '')))
+REPO = 'https://github.com/AMV-2008/ember-chess'
 
 def log(msg):
     print(time.strftime('%H:%M:%S'), msg, flush=True)
 
 os.makedirs(TMP, exist_ok=True)
+def build_from_github():
+    log('Building the latest Ember from GitHub...')
+    cargo = shutil.which('cargo') or os.path.expanduser('~/.cargo/bin/cargo')
+    if not os.path.exists(cargo):
+        subprocess.run('curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal > /dev/null', shell=True, check=True)
+        cargo = os.path.expanduser('~/.cargo/bin/cargo')
+    src = os.path.join(TMP, 'src')
+    shutil.rmtree(src, ignore_errors=True)
+    subprocess.run(['git', 'clone', '-q', '--depth', '1', REPO, src], check=True)
+    env = dict(os.environ, RUSTFLAGS='-C target-cpu=native')
+    subprocess.run([cargo, 'build', '--release', '--quiet'], cwd=src, env=env, check=True)
+    for f in ('ember-v3', 'ember-v2'):
+        shutil.copy(os.path.join(src, 'target', 'release', 'ember'), os.path.join(TMP, f))
+    with gzip.open(os.path.join(src, 'books', 'openings.txt.gz'), 'rb') as g, open(os.path.join(TMP, 'openings.txt'), 'wb') as o:
+        shutil.copyfileobj(g, o)
+
 # Find Ember: either the uploaded archive, or its files if Kaggle unpacked it.
-for root, _, files in os.walk(INPUT):
+for root, _, files in ([] if FROM_GITHUB else os.walk(INPUT)):
     for f in files:
         p = os.path.join(root, f)
         if f.endswith('.tar.gz') or f.endswith('.tgz'):
@@ -24,9 +44,8 @@ for root, _, files in os.walk(INPUT):
                 t.extractall(TMP)
         elif f in ('ember-v3', 'ember-v2', 'openings.txt'):
             shutil.copy(p, os.path.join(TMP, f))
-for f in ('ember-v3', 'ember-v2', 'openings.txt'):
-    if not os.path.exists(os.path.join(TMP, f)):
-        sys.exit(f'Missing {f}: add the Ember dataset as an input to this notebook.')
+if FROM_GITHUB or not all(os.path.exists(os.path.join(TMP, f)) for f in ('ember-v3', 'ember-v2', 'openings.txt')):
+    build_from_github()
 for f in ('ember-v3', 'ember-v2'):
     os.chmod(os.path.join(TMP, f), 0o755)
 
