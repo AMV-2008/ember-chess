@@ -1,6 +1,6 @@
 # Ember
 
-Version 0.6.1 (network: net2-b, trained on ~33M self-play positions).
+Version 0.6.2 (network: net3, trained on ~33M self-play positions, 15% result / 85% score).
 
 A UCI chess engine written in Rust, with an NNUE (neural network) evaluation.
 

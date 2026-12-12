@@ -138,3 +138,8 @@ Use ideas only, not code. Measure style with EAS-like stats (sacs, short wins).
 - qsearch check evasions (no stand-pat in check, all evasions, mate if none) + the above: -4.9 +/- 13.5, ~12% more
   nodes per depth. Neutral; saved as /home/claude/search-qfix.rs, not merged.
 - Reviewer's TT "fix" was wrong: the loop already uses the full Hash (16 B entries); the change would double memory.
+## Dec 12 — training-target sweep (same 33M data, 20 epochs, 25k-node games, 1200 each)
+- lambda 0.5 vs 0.3 (net2-b): -56 +/- 23 (SPRT H0 at 466 games).
+- lambda 0.15 vs 0.3: +20.0 +/- 13.7.  lambda 0.05 vs 0.15: -3.8 +/- 14.0 (plateau).
+- v0.6.2 SHIPPED: net3-l015 (lambda 0.15) as default.nnue. Use lambda ~0.1-0.15 from now on.
+- GitHub "Generate data" run #1 started 15:12 IST (5 runners x 5.5 h, 0.6.1/net2-b, 5000 nodes).
