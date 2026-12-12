@@ -375,6 +375,9 @@ impl Searcher {
         if in_check {
             depth += 1; // check extension
         }
+        if ply > 0 && self.is_draw(b) {
+            return 0;
+        }
         if depth <= 0 {
             return self.qsearch(b, alpha, beta, ply);
         }
@@ -391,9 +394,6 @@ impl Searcher {
         let root = ply == 0;
         let pv_node = beta - alpha > 1;
         if !root {
-            if self.is_draw(b) {
-                return 0;
-            }
             if ply >= MAX_PLY - 1 {
                 return evaluate(b);
             }
@@ -656,6 +656,9 @@ impl Searcher {
                 return s;
             }
         }
+        if insufficient_material(b) {
+            return 0;
+        }
         let stand_pat = if b.in_check() { evaluate(b) } else { self.corrected_eval(b) };
         if stand_pat >= beta {
             return stand_pat;
@@ -675,8 +678,8 @@ impl Searcher {
             if m.is_promo() && m.promo_piece() != QUEEN {
                 continue; // underpromotions are never worth it here
             }
-            if !b.see_ge(m, 0) {
-                continue; // losing capture
+            if scores[i] < 0 {
+                continue; // losing capture (SEE already done in move scoring)
             }
             let mut nb = *b;
             if !nb.make(m) {
