@@ -35,7 +35,12 @@ Also cancel the old GPU notebook that is still queued: **Your Work** → that no
 
 ## 3. Azure (spot VM, uses student credit)
 
-Open portal.azure.com → **Cloud Shell** icon (`>_`) → **Bash**. Paste one of these:
+Open portal.azure.com → **Cloud Shell** icon (`>_`) → **Bash**. First, every time, pick the
+student subscription (Cloud Shell starts on the university one):
+```
+az account set -s "Azure for Students"
+```
+Then paste one of these:
 
 Status:
 ```
