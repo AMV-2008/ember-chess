@@ -1,5 +1,7 @@
 # Ember
 
+Version 0.6.1 (network: net2-b, trained on ~33M self-play positions).
+
 A UCI chess engine written in Rust, with an NNUE (neural network) evaluation.
 
 - Board: bitboards with magic move generation, copy-make.
