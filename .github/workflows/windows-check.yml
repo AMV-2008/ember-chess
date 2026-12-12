@@ -1,0 +1,38 @@
+name: Windows check
+
+# Runs a Windows build of Ember (downloaded from a URL) on a real Windows runner: bench,
+# UCI handshake and a short timed search. Only runs when started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      exe_url:
+        description: "URL of the Windows ember .exe (e.g. a release file)"
+        required: true
+      expect_bench:
+        description: "Expected 'bench 12' node count (optional)"
+        required: false
+        default: ""
+
+jobs:
+  check:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download
+        run: |
+          curl -sSfL -o ember.exe "${{ inputs.exe_url }}"
+          sha256sum ember.exe
+      - name: Bench
+        run: |
+          out=$(./ember.exe bench 12 | tail -1)
+          echo "$out"
+          exp="${{ inputs.expect_bench }}"
+          if [ -n "$exp" ] && [[ "$out" != "$exp nodes"* ]]; then echo "bench mismatch (expected $exp)"; exit 1; fi
+      - name: UCI
+        run: |
+          printf 'uci\nisready\nucinewgame\nposition startpos moves e2e4 e7e5\ngo wtime 5000 btime 5000 winc 50 binc 50\n' | ./ember.exe > uci.txt
+          grep -E "^id name|^uciok|^readyok|^bestmove" uci.txt
+          grep -q "^uciok" uci.txt && grep -q "^readyok" uci.txt && grep -q "^bestmove" uci.txt
+          echo "### $(grep '^id name' uci.txt): bench and UCI OK" >> "$GITHUB_STEP_SUMMARY"
