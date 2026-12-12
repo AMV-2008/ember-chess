@@ -143,3 +143,15 @@ Use ideas only, not code. Measure style with EAS-like stats (sacs, short wins).
 - lambda 0.15 vs 0.3: +20.0 +/- 13.7.  lambda 0.05 vs 0.15: -3.8 +/- 14.0 (plateau).
 - v0.6.2 SHIPPED: net3-l015 (lambda 0.15) as default.nnue. Use lambda ~0.1-0.15 from now on.
 - GitHub "Generate data" run #1 started 15:12 IST (5 runners x 5.5 h, 0.6.1/net2-b, 5000 nodes).
+
+## v0.6.3 (Dec 12): network net4g
+- Same engine code as 0.6.1/0.6.2; new embedded network net4g-l015 (768-256x2-1 SCReLU).
+- Trained with bullet on a GPU (Lightning AI, NVIDIA L4) on 106,288,142 positions from the Generate data run
+  48958428033 (release data-gh-1212; generator 0.6.1/net2-b, 5000 nodes), 15% result / 85% score, 20 epochs.
+  Training took 2 min 16 s (7.7 min including data conversion).
+- sha256 5135b5ec91c55e91281a51d3bb504d75790b4dc3cb75a40a4e4dd5d21c112e26. bench 12 = 966,692, bench 13 = 1,554,457.
+- vs 0.6.2: 1,200 games, 25k nodes, 8moves_v3 book, paired openings: +437 =536 -227 (58.8%) = +61.4 Elo
+  (95% +46.9..+76.2). This is a fixed-node self-play result, not a promise for every opponent or time control.
+- GPU vs CPU trainer check (same 2M positions): 4,800 games, -1.2 Elo (95% -8.8..+6.4).
+- Alternative kept for experiments: net4-l015 (CPU trainer, 161.6M positions incl. older data), +59.6 vs 0.6.2,
+  +3.2 (95% -10.8..+17.2) vs net4g. Both on release nets-1212.
