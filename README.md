@@ -1,7 +1,7 @@
 # Ember
 
-Version 0.6.3 (network: net4g, trained on 106M self-play positions, 15% result / 85% score;
-about +60 Elo over 0.6.2 in a 1,200-game test at 25k nodes per move).
+Version 0.7.0 (network: net5g, trained on 245M self-play positions, 15% result / 85% score;
+about +32 Elo over 0.6.3 in a 1,200-game test at 8+0.08).
 
 A UCI chess engine written in Rust, with an NNUE (neural network) evaluation.
 

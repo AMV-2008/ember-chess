@@ -155,3 +155,12 @@ Use ideas only, not code. Measure style with EAS-like stats (sacs, short wins).
 - GPU vs CPU trainer check (same 2M positions): 4,800 games, -1.2 Elo (95% -8.8..+6.4).
 - Alternative kept for experiments: net4-l015 (CPU trainer, 161.6M positions incl. older data), +59.6 vs 0.6.2,
   +3.2 (95% -10.8..+17.2) vs net4g. Both on release nets-1212.
+
+## v0.7.0 (Dec 13): network net5g
+- Network: net5g, sha256 063381d2d89578e1a600f64285af03f6d7c2da392a9572fcedbb4a1db85cd68f
+  (bullet on a cloud GPU, 768->256x2->1 SCReLU, 20 epochs, 15% result / 85% score).
+- Data: releases data-gh-1212 (106M positions, 0.6.1 generator) + data-gh-1213 (~139M, 0.6.3 generator),
+  ~245M positions; validation = a held-out file, not random positions.
+- Result: vs 0.6.3, 1,200 games at 8+0.08 (GitHub Actions Match test): +281 =748 -171,
+  +31.9 Elo (95% +19.9..+44.0). Self-play result, not a guarantee against other engines.
+- Checks: bench 12 = 835,867; perftsuite 4 passes; evalcheck 0 asymmetric; embedded net = net5g.
