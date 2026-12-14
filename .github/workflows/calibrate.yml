@@ -1,0 +1,118 @@
+name: Rating calibration
+
+# Ember (main) vs Stockfish 19 anchors (UCI_LimitStrength) and full-strength Patricia.
+# 1 thread, 64 MB hash, concurrency 2 per runner. Each opponent is split over 2 runners.
+# Result: anchored rating (scripts/rating.py) + Patricia score, in the run summary.
+on:
+  workflow_dispatch:
+    inputs:
+      tc:
+        description: "Time control"
+        required: true
+        default: "10+0.1"
+      sf_games:
+        description: "Games per Stockfish anchor (even)"
+        required: true
+        default: "250"
+      patricia_games:
+        description: "Games vs Patricia (even, 0 = skip)"
+        required: true
+        default: "200"
+
+jobs:
+  play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        opp: [SF2600, SF2800, SF3000, SF3190, Patricia]
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ember
+      - uses: actions/checkout@v4
+        with:
+          repository: Disservin/fastchess
+          path: fastchess-src
+      - name: Build
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+        run: |
+          mkdir bin
+          (cd ember && cargo build --release --quiet) && cp ember/target/release/ember bin/ember
+          make -C fastchess-src -j"$(nproc)" build=release > /dev/null && cp fastchess-src/fastchess bin/
+          if [ "${{ matrix.opp }}" = Patricia ]; then
+            git clone -q --depth 1 https://github.com/Adam-Kulju/Patricia pat
+            make -C pat/engine -j"$(nproc)" > /dev/null 2>&1 && cp pat/engine/patricia bin/opp
+          else
+            curl -sfL -o sf.tgz https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-linux-x86-64-universal.tar.gz
+            tar xzf sf.tgz && cp stockfish/stockfish-linux-x86-64-universal bin/opp
+          fi
+          echo uci | bin/opp | grep "id name"
+          echo "ember: $(bin/ember bench 12 | tail -1)"
+      - name: Play
+        run: |
+          gunzip -c ember/books/8moves_v3.pgn.gz > book.pgn
+          if [ "${{ matrix.opp }}" = Patricia ]; then G=${{ inputs.patricia_games }}; OPT="";
+          else G=${{ inputs.sf_games }}; E=${{ matrix.opp }}; OPT="option.UCI_LimitStrength=true option.UCI_Elo=${E#SF}"; fi
+          G=$(( G / 2 / 2 * 2 ))   # this runner's half, kept even
+          [ "$G" -lt 2 ] && { echo "skipped"; touch games.pgn; exit 0; }
+          bin/fastchess -engine cmd=bin/ember name=Ember \
+            -engine cmd=bin/opp name=${{ matrix.opp }} option.Threads=1 $OPT \
+            -each tc=${{ inputs.tc }} proto=uci option.Hash=64 \
+            -openings file=book.pgn format=pgn order=random -srand ${{ github.run_id }}${{ strategy.job-index }} \
+            -rounds $((G / 2)) -games 2 -repeat -concurrency 2 -recover \
+            -pgnout file=games.pgn -ratinginterval 1000000 > log.txt 2>&1 || true
+          grep -E "^Games:" log.txt | tail -1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pgn-${{ matrix.opp }}-${{ matrix.shard }}
+          path: games.pgn
+          retention-days: 7
+
+  summary:
+    needs: play
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pgn-*
+          path: pgns
+      - name: Rating
+        run: |
+          cat pgns/pgn-SF*/games.pgn > sf.pgn 2>/dev/null || true
+          cat pgns/pgn-Patricia*/games.pgn > pat.pgn 2>/dev/null || true
+          {
+            echo "## Ember vs Stockfish 19 anchors (${{ inputs.tc }}, 1 thread)"
+            echo '```'
+            python3 scripts/rating.py sf.pgn Ember SF2600=2600 SF2800=2800 SF3000=3000 SF3190=3190
+            echo '```'
+            echo "## Ember vs Patricia (full strength)"
+            echo '```'
+            python3 - <<'PY'
+          import re, math
+          t = open('pat.pgn').read(); w = d = l = 0
+          for b in t.split('[Event ')[1:]:
+              white = re.search(r'\[White "([^"]+)"\]', b).group(1)
+              r = re.search(r'\[Result "([^"]+)"\]', b).group(1)
+              if r == '1/2-1/2': d += 1
+              elif (r == '1-0') == (white == 'Ember'): w += 1
+              elif r in ('1-0', '0-1'): l += 1
+          n = w + d + l
+          if n:
+              s = (w + d / 2) / n; c = min(max(s, 0.001), 0.999)
+              print(f"{n} games: Ember +{w} ={d} -{l}, score {100*s:.1f}%, Elo diff {-400*math.log10(1/c-1):+.0f}")
+          else:
+              print("no games")
+          PY
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: all-games
+          path: "*.pgn"
