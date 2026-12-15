@@ -29,6 +29,7 @@ pub fn bench(depth: i32) {
     let mut s = Searcher::new(16, stop);
     s.silent = true;
     s.max_think_ms = 0;
+    s.contempt = 0;
     let limits = Limits { depth: Some(depth), ..Default::default() };
     let start = Instant::now();
     let mut total = 0;
@@ -153,6 +154,11 @@ impl Uci {
                     self.searcher().move_overhead = ms.min(5000);
                 }
             }
+            "contempt" => {
+                if let Ok(cp) = value.parse::<i32>() {
+                    self.searcher().contempt = cp.clamp(0, 100);
+                }
+            }
             "evalfile" => {
                 self.finish();
                 let v = value.trim();
@@ -203,6 +209,7 @@ pub fn run() {
                 println!("option name Hash type spin default 64 min 1 max 4096");
                 println!("option name Move Overhead type spin default 30 min 0 max 5000");
                 println!("option name Max Think Time type spin default 10000 min 0 max 3600000");
+                println!("option name Contempt type spin default 25 min 0 max 100");
                 println!("option name EvalFile type string default <built-in>");
                 println!("uciok");
             }
