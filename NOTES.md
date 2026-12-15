@@ -1,7 +1,6 @@
 # Ember — project notes
 
-Goal: a ~2600 Elo engine with an aggressive, Patricia-like style. Owner doesn't code;
-Claude writes and tests everything. Owner plays it locally on a Windows laptop.
+Goal: a ~3500 Elo engine with an aggressive, Patricia-like style. 
 
 ## Status
 - Phase 1 (rules + move generation): DONE. Perft suite passes to depth 5/6
