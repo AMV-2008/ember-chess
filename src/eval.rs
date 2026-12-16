@@ -479,17 +479,10 @@ pub fn taper(s: S, phase: i32, scale: i32, side: usize) -> i32 {
 /// Static evaluation in centipawns from the side to move's point of view: the neural
 /// network when one is loaded, otherwise the hand-written evaluation.
 pub fn evaluate(b: &Board) -> i32 {
-    let mut score = if let Some(net) = crate::nnue::net() {
-        net.evaluate(b)
-    } else {
-        hce_evaluate(b)
-    };
-    let clock = b.halfmove as i32;
-    if clock > 60 {
-        let scale = (110 - clock).clamp(10, 50);
-        score = (score * scale) / 50;
+    if let Some(net) = crate::nnue::net() {
+        return net.evaluate(b);
     }
-    score
+    hce_evaluate(b)
 }
 
 /// The hand-written evaluation (always available; used for tuning and as the fallback).

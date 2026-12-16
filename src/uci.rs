@@ -29,7 +29,6 @@ pub fn bench(depth: i32) {
     let mut s = Searcher::new(16, stop);
     s.silent = true;
     s.max_think_ms = 0;
-    s.contempt = 0;
     let limits = Limits { depth: Some(depth), ..Default::default() };
     let start = Instant::now();
     let mut total = 0;
@@ -139,4 +138,97 @@ impl Uci {
         // setoption name <Name with spaces> value <v>
         let name_at = tokens.iter().position(|&t| t == "name");
         let value_at = tokens.iter().position(|&t| t == "value");
-        let
+        let (Some(n), Some(v)) = (name_at, value_at) else { return };
+        let name = tokens[n + 1..v].join(" ").to_lowercase();
+        let value = tokens[v + 1..].join(" ");
+        match name.as_str() {
+            "hash" => {
+                if let Ok(mb) = value.parse::<usize>() {
+                    let s = self.searcher();
+                    s.tt = crate::tt::TT::new(mb.clamp(1, 4096));
+                }
+            }
+            "move overhead" => {
+                if let Ok(ms) = value.parse::<u64>() {
+                    self.searcher().move_overhead = ms.min(5000);
+                }
+            }
+            "evalfile" => {
+                self.finish();
+                let v = value.trim();
+                if v.is_empty() || v == "<built-in>" {
+                    crate::nnue::set_net(None);
+                    crate::nnue::init();
+                    println!("info string using built-in evaluation");
+                } else if v == "<none>" || v == "hce" {
+                    crate::nnue::set_net(None);
+                    println!("info string using hand-written evaluation");
+                } else {
+                    match crate::nnue::load_file(v) {
+                        Ok(()) => println!("info string loaded network {v}"),
+                        Err(e) => println!("info string {e}"),
+                    }
+                }
+            }
+            "max think time" => {
+                if let Ok(ms) = value.parse::<u64>() {
+                    self.searcher().max_think_ms = ms;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn run() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let board = Board::startpos();
+    let mut uci = Uci {
+        board,
+        hist: vec![board.hash],
+        searcher: Some(Searcher::new(64, stop.clone())),
+        stop,
+        worker: None,
+    };
+
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some(&cmd) = tokens.first() else { continue };
+        match cmd {
+            "uci" => {
+                println!("id name {NAME} {VERSION}");
+                println!("id author Ember team");
+                println!("option name Hash type spin default 64 min 1 max 4096");
+                println!("option name Move Overhead type spin default 30 min 0 max 5000");
+                println!("option name Max Think Time type spin default 10000 min 0 max 3600000");
+                println!("option name EvalFile type string default <built-in>");
+                println!("uciok");
+            }
+            "isready" => println!("readyok"),
+            "ucinewgame" => uci.searcher().clear(),
+            "position" => {
+                uci.finish();
+                uci.position(&tokens);
+            }
+            "go" => uci.go(&tokens),
+            "stop" => uci.finish(),
+            "setoption" => uci.setoption(&tokens),
+            "d" => {
+                uci.finish();
+                println!("{}", uci.board.to_fen());
+            }
+            "bench" => {
+                uci.finish();
+                bench(tokens.get(1).and_then(|s| s.parse().ok()).unwrap_or(8));
+            }
+            "quit" => {
+                uci.finish();
+                break;
+            }
+            _ => {}
+        }
+    }
+    uci.finish();
+}
